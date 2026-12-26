@@ -301,7 +301,7 @@ class CastForegroundService : Service() {
                 Log.e(TAG, "Failed connecting to $targetIp:$targetPort: ${e.message}")
                 val friendly = when {
                     e.message?.contains("ECONNREFUSED", ignoreCase = true) == true ->
-                        "连接被拒绝：请先在极米投影仪上打开「清屏投屏」"
+                        "连接被拒绝：请先在极米投影仪上打开「喵喵投屏」"
                     e.message?.contains("timed out", ignoreCase = true) == true ->
                         "连接超时：请确认平板和极米连在同一个 Wi-Fi"
                     else -> "连接失败：${e.message ?: "请检查网络"}"

@@ -11,8 +11,8 @@
         android:layout_height="match_parent"
         android:gravity="center"
         android:orientation="vertical"
-        android:paddingHorizontal="48dp"
-        android:paddingVertical="34dp">
+        android:paddingLeft="48dp" android:paddingRight="48dp"
+        android:paddingTop="24dp" android:paddingBottom="24dp">
 
         <!-- Header -->
         <LinearLayout
@@ -22,13 +22,14 @@
             android:orientation="horizontal">
 
             <TextView
+                android:id="@+id/tvDeviceModel"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="清屏投屏"
-                android:textColor="@color/text_primary"
-                android:textSize="28sp"
-                android:textStyle="bold" />
+                android:textColor="@color/text_secondary"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textSize="17sp" />
 
             <TextView
                 android:id="@+id/tvWifiHint"
@@ -46,30 +47,55 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginVertical="22dp"
+            android:layout_marginTop="14dp" android:layout_marginBottom="14dp"
             android:layout_weight="1"
             android:background="@drawable/bg_card"
             android:gravity="center"
             android:orientation="vertical"
-            android:padding="28dp">
+            android:padding="16dp">
 
-            <TextView
-                android:id="@+id/tvReceiverName"
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="极米投影仪"
-                android:textColor="@color/text_primary"
-                android:textSize="30sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/tvStandbyStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="● 局域网已就绪 · 支持平板无损镜像 &amp; 视频 App「TV 投屏」"
-                android:textColor="@color/accent_emerald"
-                android:textSize="16.5sp" />
+                <ImageView
+                    android:id="@+id/ivMeow"
+                    android:layout_width="114dp"
+                    android:layout_height="114dp"
+                    android:layout_marginEnd="24dp"
+                    android:background="@drawable/avatar_mask"
+                    android:contentDescription="@null"
+                    android:src="@drawable/meow_avatar" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvReceiverName"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:maxWidth="520dp"
+                        android:text="@string/app_name"
+                        android:textColor="@color/text_primary"
+                        android:textSize="36sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvStandbyStatus"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:maxWidth="480dp"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="16sp" />
+                </LinearLayout>
+            </LinearLayout>
 
             <!-- Cast Code & IP -->
             <LinearLayout
@@ -144,10 +170,10 @@
                 android:id="@+id/tvStandbyTip"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="22dp"
+                android:layout_marginTop="24dp"
                 android:gravity="center"
-                android:lineSpacingExtra="4dp"
-                android:text="上网课镜像：平板打开「清屏投屏」一键连接\n刷剧解放手机：腾讯视频 / 爱奇艺 / B站 点「TV 投屏」选择本设备（投后手机可退出锁屏）"
+                android:lineSpacingExtra="8dp"
+                android:text="← → 选进度    长按加速移动    确认跳转    返回取消    ↑ ↓ 调倍速\n平板镜像请打开「喵喵投屏」，输入投屏码"
                 android:textColor="@color/text_secondary"
                 android:textSize="14.5sp" />
         </LinearLayout>
@@ -242,6 +268,7 @@
             android:visibility="gone">
 
             <ProgressBar
+                android:id="@+id/dlnaSpinner"
                 android:layout_width="38dp"
                 android:layout_height="38dp"
                 android:indeterminateTint="@color/accent_cyan" />
@@ -347,8 +374,8 @@
             android:layout_gravity="bottom"
             android:background="#D9080D18"
             android:orientation="vertical"
-            android:paddingHorizontal="40dp"
-            android:paddingVertical="18dp"
+            android:paddingLeft="40dp" android:paddingRight="40dp"
+            android:paddingTop="18dp" android:paddingBottom="18dp"
             android:visibility="gone">
 
             <LinearLayout
@@ -374,8 +401,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_badge_emerald"
-                    android:paddingHorizontal="10dp"
-                    android:paddingVertical="4dp"
+                    android:paddingLeft="10dp" android:paddingRight="10dp"
+                    android:paddingTop="4dp" android:paddingBottom="4dp"
                     android:text="DLNA 后台播放 · 手机可自由操作"
                     android:textColor="@color/accent_emerald"
                     android:textSize="12.5sp" />
@@ -397,85 +424,157 @@
                     android:textColor="@color/accent_cyan"
                     android:textSize="14sp" />
 
-                <ProgressBar
+                <SeekBar
                     android:id="@+id/pbDlnaProgress"
-                    style="@android:style/Widget.ProgressBar.Horizontal"
+                    android:focusable="false"
+                    android:contentDescription="播放进度"
+                    android:thumbTint="@color/accent_cyan"
+                    android:progressBackgroundTint="#52617C"
+                    android:splitTrack="false"
                     android:layout_width="0dp"
-                    android:layout_height="6dp"
+                    android:layout_height="40dp"
                     android:layout_marginStart="14dp"
                     android:layout_weight="1"
-                    android:max="1000"
+                    android:max="100000"
                     android:progress="0"
                     android:progressTint="@color/accent_cyan" />
             </LinearLayout>
 
-            <LinearLayout
-                android:layout_width="wrap_content"
+            <FrameLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:orientation="horizontal">
+                android:layout_marginTop="4dp">
 
                 <TextView
-                    android:id="@+id/btnDlnaRewind"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_tv_button"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:nextFocusRight="@+id/btnDlnaPlayPause"
-                    android:paddingHorizontal="18dp"
-                    android:paddingVertical="10dp"
-                    android:text="快退 15 秒"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14.5sp" />
+                    android:id="@+id/tvSeekHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center_vertical"
+                    android:text="← → 微调 1 秒     长按加速移动     确认跳转     返回取消"
+                    android:textColor="@color/accent_amber"
+                    android:textSize="16sp"
+                    android:visibility="gone" />
 
-                <TextView
-                    android:id="@+id/btnDlnaPlayPause"
+                <LinearLayout
+                    android:id="@+id/dlnaActions"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:background="@drawable/bg_tv_button"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:nextFocusLeft="@+id/btnDlnaRewind"
-                    android:nextFocusRight="@+id/btnDlnaForward"
-                    android:paddingHorizontal="20dp"
-                    android:paddingVertical="10dp"
-                    android:text="暂停"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14.5sp" />
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/btnDlnaForward"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:background="@drawable/bg_tv_button"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:nextFocusLeft="@+id/btnDlnaPlayPause"
-                    android:nextFocusRight="@+id/btnDlnaStop"
-                    android:paddingHorizontal="18dp"
-                    android:paddingVertical="10dp"
-                    android:text="快进 15 秒"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14.5sp" />
+                    <TextView
+                        android:id="@+id/btnDlnaScrub"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_tv_button"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:nextFocusRight="@+id/btnDlnaRewind"
+                        android:paddingLeft="12dp" android:paddingRight="12dp"
+                        android:paddingTop="10dp" android:paddingBottom="10dp"
+                        android:text="选进度"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14.5sp" />
 
-                <TextView
-                    android:id="@+id/btnDlnaStop"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:background="@drawable/bg_danger_button"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:nextFocusLeft="@+id/btnDlnaForward"
-                    android:paddingHorizontal="18dp"
-                    android:paddingVertical="10dp"
-                    android:text="退出播放"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14.5sp" />
-            </LinearLayout>
+                    <TextView
+                        android:id="@+id/btnDlnaRewind"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_tv_button"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:nextFocusLeft="@id/btnDlnaScrub"
+                        android:layout_marginStart="10dp"
+                        android:nextFocusRight="@+id/btnDlnaPlayPause"
+                        android:paddingLeft="12dp" android:paddingRight="12dp"
+                        android:paddingTop="10dp" android:paddingBottom="10dp"
+                        android:text="快退 15 秒"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnDlnaPlayPause"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:background="@drawable/bg_tv_button"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:nextFocusLeft="@+id/btnDlnaRewind"
+                        android:nextFocusRight="@+id/btnDlnaForward"
+                        android:paddingLeft="12dp" android:paddingRight="12dp"
+                        android:paddingTop="10dp" android:paddingBottom="10dp"
+                        android:text="暂停"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnDlnaForward"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:background="@drawable/bg_tv_button"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:nextFocusLeft="@+id/btnDlnaPlayPause"
+                        android:nextFocusRight="@+id/btnDlnaSpeed"
+                        android:paddingLeft="12dp" android:paddingRight="12dp"
+                        android:paddingTop="10dp" android:paddingBottom="10dp"
+                        android:text="快进 15 秒"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnDlnaSpeed"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:background="@drawable/bg_tv_button"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:nextFocusLeft="@id/btnDlnaForward"
+                        android:nextFocusRight="@+id/btnDlnaQuality"
+                        android:paddingLeft="12dp"
+                        android:paddingTop="10dp"
+                        android:paddingRight="12dp"
+                        android:paddingBottom="10dp"
+                        android:text="倍速 1×"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnDlnaQuality"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:background="@drawable/bg_tv_button"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:nextFocusLeft="@id/btnDlnaSpeed"
+                        android:nextFocusRight="@+id/btnDlnaStop"
+                        android:paddingLeft="12dp"
+                        android:paddingTop="10dp"
+                        android:paddingRight="12dp"
+                        android:paddingBottom="10dp"
+                        android:text="画质"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnDlnaStop"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:background="@drawable/bg_danger_button"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:nextFocusLeft="@id/btnDlnaQuality"
+                        android:paddingLeft="12dp" android:paddingRight="12dp"
+                        android:paddingTop="10dp" android:paddingBottom="10dp"
+                        android:text="退出播放"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14.5sp" />
+                </LinearLayout>
+            </FrameLayout>
         </LinearLayout>
     </FrameLayout>
 

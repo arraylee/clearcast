@@ -21,7 +21,10 @@ class MainActivity : AppCompatActivity() {
             DeviceRole.SENDER -> SenderActivity::class.java
         }
 
-        startActivity(Intent(this, target))
+        // The launcher is a trampoline. Reuse the page which owns the listening sockets.
+        startActivity(Intent(this, target).addFlags(
+            Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        ))
         finish()
     }
 }

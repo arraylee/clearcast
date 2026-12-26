@@ -15,6 +15,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -30,7 +32,8 @@ class DlnaSsdpServer(
     private var socket: MulticastSocket? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var listenThread: Thread? = null
-    private var notifyThread: Thread? = null
+    @Volatile private var announcer: ScheduledThreadPoolExecutor? = null
+    private val pendingRefresh = AtomicBoolean(false)
 
     private val advertisedTargets = listOf(
         "upnp:rootdevice",
@@ -54,13 +57,18 @@ class DlnaSsdpServer(
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed binding SSDP multicast socket: ${e.message}")
+            runCatching { multicastLock?.release() }
+            multicastLock = null
             running.set(false)
             return
         }
         socket = mSocket
 
         listenThread = Thread({ runListenLoop(mSocket) }, "ClearCast-SSDP-Rx").apply { start() }
-        notifyThread = Thread({ runNotifyLoop(mSocket) }, "ClearCast-SSDP-Tx").apply { start() }
+        announcer = ScheduledThreadPoolExecutor(1) { task -> Thread(task, "ClearCast-SSDP-Tx") }.apply {
+            scheduleWithFixedDelay({ advertise(mSocket) }, 0, 12, TimeUnit.SECONDS)
+        }
+        refresh()
     }
 
     private fun joinOnActiveLanInterfaces(ms: MulticastSocket) {
@@ -115,33 +123,50 @@ class DlnaSsdpServer(
             else -> emptyList()
         }
 
-        for (target in targetsToSend) {
-            val resp = buildSearchResponse(ip, target)
-            val bytes = resp.toByteArray(Charsets.UTF_8)
-            runCatching {
-                ms.send(DatagramPacket(bytes, bytes.size, replyAddr, replyPort))
+        if (targetsToSend.isEmpty() || replyPort == 0 || replyAddr.isMulticastAddress) return
+        val replies = targetsToSend.map { buildSearchResponse(ip, it).toByteArray(Charsets.UTF_8) }
+        fun respond() {
+            if (!running.get() || ms.isClosed) return
+            for (bytes in replies) {
+                runCatching { ms.send(DatagramPacket(bytes, bytes.size, replyAddr, replyPort)) }
             }
         }
+        respond()
+        // Many TV receivers reply simultaneously. Repeat only a targeted LAN response,
+        // never an ssdp:all burst. Bound the backlog even on a busy network.
+        val worker = announcer ?: return
+        if (replies.size == 1 && replyAddr.isSiteLocalAddress && worker.queue.size < 32) {
+            worker.schedule({ respond() }, 220, TimeUnit.MILLISECONDS)
+        }
+        Log.d(TAG, "Answered search for " + when {
+            replies.size > 1 -> "all"
+            st.startsWith("uuid:", true) -> "uuid"
+            else -> targetsToSend.first().substringAfterLast("org:")
+        })
     }
 
-    private fun runNotifyLoop(ms: MulticastSocket) {
-        val group = InetAddress.getByName(SSDP_MULTICAST_ADDR)
-        while (running.get()) {
-            val ip = NetworkUtils.getLocalIpv4Address()
-            if (ip != null) {
-                for (target in advertisedTargets) {
-                    val bytes = buildNotify(ip, target, alive = true).toByteArray(Charsets.UTF_8)
-                    runCatching {
-                        ms.send(DatagramPacket(bytes, bytes.size, group, SSDP_PORT))
-                    }
-                }
+    // A newly opened picker can miss the previous announcement. Re-advertise on
+    // transitions without changing the renderer UUID or withdrawing the old entry.
+    fun refresh() {
+        val ms = socket ?: return
+        val worker = announcer ?: return
+        if (!running.get() || !pendingRefresh.compareAndSet(false, true)) return
+        worker.schedule({
+            pendingRefresh.set(false)
+            advertise(ms)
+        }, 650, TimeUnit.MILLISECONDS)
+    }
+
+    private fun advertise(ms: MulticastSocket) {
+        if (!running.get() || ms.isClosed) return
+        val ip = NetworkUtils.getLocalIpv4Address() ?: return
+        runCatching {
+            val group = InetAddress.getByName(SSDP_MULTICAST_ADDR)
+            for (target in advertisedTargets) {
+                val bytes = buildNotify(ip, target, alive = true).toByteArray(Charsets.UTF_8)
+                ms.send(DatagramPacket(bytes, bytes.size, group, SSDP_PORT))
             }
-            try {
-                Thread.sleep(25_000L)
-            } catch (_: InterruptedException) {
-                break
-            }
-        }
+        }.onFailure { if (running.get()) Log.w(TAG, "SSDP announcement failed") }
     }
 
     private fun buildSearchResponse(ip: String, st: String): String {
@@ -151,8 +176,8 @@ class DlnaSsdpServer(
             append("CACHE-CONTROL: max-age=1800\r\n")
             append("DATE: ").append(httpDateNow()).append("\r\n")
             append("EXT:\r\n")
-            append("LOCATION: http://").append(ip).append(":").append(httpPort).append("/description.xml\r\n")
-            append("SERVER: Android/7.0 UPnP/1.0 ClearCast/1.1\r\n")
+            append("LOCATION: http://").append(ip).append(":").append(httpPort).append(DlnaXmlTemplates.DESCRIPTION_PATH).append("\r\n")
+            append("SERVER: Android/7.0 UPnP/1.0 ClearCast/1.3\r\n")
             append("ST: ").append(st).append("\r\n")
             append("USN: ").append(usn).append("\r\n")
             append("CONTENT-LENGTH: 0\r\n\r\n")
@@ -166,9 +191,9 @@ class DlnaSsdpServer(
             append("HOST: ").append(SSDP_MULTICAST_ADDR).append(":").append(SSDP_PORT).append("\r\n")
             if (alive) {
                 append("CACHE-CONTROL: max-age=1800\r\n")
-                append("LOCATION: http://").append(ip).append(":").append(httpPort).append("/description.xml\r\n")
+                append("LOCATION: http://").append(ip).append(":").append(httpPort).append(DlnaXmlTemplates.DESCRIPTION_PATH).append("\r\n")
                 append("NTS: ssdp:alive\r\n")
-                append("SERVER: Android/7.0 UPnP/1.0 ClearCast/1.1\r\n")
+                append("SERVER: Android/7.0 UPnP/1.0 ClearCast/1.3\r\n")
             } else {
                 append("NTS: ssdp:byebye\r\n")
             }
@@ -198,7 +223,9 @@ class DlnaSsdpServer(
         if (!running.compareAndSet(true, false)) return
         val sock = socket
         socket = null
-        notifyThread?.interrupt()
+        announcer?.shutdownNow()
+        announcer = null
+        pendingRefresh.set(false)
         listenThread?.interrupt()
 
         if (sock != null) {
@@ -220,7 +247,6 @@ class DlnaSsdpServer(
         }
         multicastLock = null
         listenThread = null
-        notifyThread = null
     }
 
     companion object {

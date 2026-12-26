@@ -19,13 +19,14 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.clearcast.lancast.R
 import com.clearcast.lancast.databinding.ActivityReceiverBinding
 import com.clearcast.lancast.discovery.LanDiscoveryManager
 import com.clearcast.lancast.dlna.DlnaHttpServer
+import com.clearcast.lancast.dlna.DlnaXmlTemplates
 import com.clearcast.lancast.dlna.DlnaPlaybackState
 import com.clearcast.lancast.dlna.DlnaSsdpServer
 import com.clearcast.lancast.dlna.DlnaVideoPlayer
-import com.clearcast.lancast.dlna.SoapXmlUtil
 import com.clearcast.lancast.protocol.CastProtocol
 import com.clearcast.lancast.protocol.DiscoveredReceiver
 import com.clearcast.lancast.protocol.ResolutionPlanner
@@ -65,7 +66,9 @@ class ReceiverActivity : AppCompatActivity() {
 
     private var wifiLock: WifiManager.WifiLock? = null
     private val uiHandler = Handler(Looper.getMainLooper())
+    private lateinit var timeline: TimelineController
     private var lastBackPressMs = 0L
+    private var lastCasting = false
 
     private val hideHudRunnable = Runnable {
         binding.streamingHud.visibility = View.GONE
@@ -78,6 +81,8 @@ class ReceiverActivity : AppCompatActivity() {
 
         binding = ActivityReceiverBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.ivMeow.clipToOutline = true
+        binding.tvDeviceModel.text = DeviceRoleDetector.defaultFriendlyName(DeviceRole.RECEIVER)
 
         prefs = AppPrefs(this)
         discoveryManager = LanDiscoveryManager(this)
@@ -120,10 +125,12 @@ class ReceiverActivity : AppCompatActivity() {
             }
         )
 
-        val dlnaUuid = UUID.nameUUIDFromBytes("clearcast-dmr-${prefs.getDeviceId()}".toByteArray()).toString()
+        val legacyUuid = UUID.nameUUIDFromBytes("clearcast-dmr-${prefs.getDeviceId()}".toByteArray()).toString()
+        val dlnaUuid = DlnaXmlTemplates.rendererUuid(legacyUuid)
         dlnaHttpServer = DlnaHttpServer(
             deviceUuid = dlnaUuid,
             friendlyNameProvider = { getDlnaFriendlyName() },
+            iconProvider = { resources.openRawResource(R.raw.meow_icon).use { it.readBytes() } },
             videoPlayer = dlnaPlayer,
             port = DlnaHttpServer.DEFAULT_PORT
         )
@@ -139,8 +146,14 @@ class ReceiverActivity : AppCompatActivity() {
         refreshStandbyInfo()
 
         receiverServer.start(CastProtocol.STREAM_PORT)
-        dlnaHttpServer.start()
-        dlnaSsdpServer.start()
+        dlnaHttpServer.start { ready ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    if (ready) dlnaSsdpServer.start() else dlnaSsdpServer.stop()
+                    refreshStandbyInfo()
+                }
+            }
+        }
         startLanAdvertising()
         observeCombinedState()
         startPeriodicNetworkRefresh()
@@ -192,6 +205,11 @@ class ReceiverActivity : AppCompatActivity() {
             receiverServer.disconnectClient()
         }
 
+        timeline = TimelineController(binding, dlnaPlayer) {
+            uiHandler.removeCallbacks(hideHudRunnable)
+            lastBackPressMs = 0L
+        }
+        timeline.bind()
         // DLNA HUD controls
         binding.btnDlnaRewind.setOnClickListener {
             dlnaPlayer.seekBy(-15_000L)
@@ -203,6 +221,16 @@ class ReceiverActivity : AppCompatActivity() {
         }
         binding.btnDlnaForward.setOnClickListener {
             dlnaPlayer.seekBy(15_000L)
+            scheduleHudAutoHide()
+        }
+        binding.btnDlnaSpeed.setOnClickListener {
+            dlnaPlayer.adjustRate()
+            scheduleHudAutoHide()
+        }
+        binding.btnDlnaQuality.setOnClickListener {
+            if (!dlnaPlayer.cycleQuality()) {
+                Toast.makeText(this, "请在手机投屏页切换清晰度，当前视频没有可选的其他画质", Toast.LENGTH_SHORT).show()
+            }
             scheduleHudAutoHide()
         }
         binding.btnDlnaStop.setOnClickListener {
@@ -236,6 +264,11 @@ class ReceiverActivity : AppCompatActivity() {
                 combine(receiverServer.state, dlnaPlayer.state) { mirror, dlna ->
                     mirror to dlna
                 }.collect { (mirror, dlna) ->
+                    val casting = mirror.streaming || dlna.active
+                    if (casting != lastCasting) {
+                        lastCasting = casting
+                        dlnaSsdpServer.refresh()
+                    }
                     renderCombinedState(mirror, dlna)
                 }
             }
@@ -264,8 +297,12 @@ class ReceiverActivity : AppCompatActivity() {
             val code = ResolutionPlanner.generateCastCode(ip)
             binding.tvCastCode.text = code
             binding.tvIpAddress.text = ip
-            binding.tvStandbyStatus.text = "● 局域网已就绪 · 支持平板无损镜像 & 视频 App「TV 投屏」"
-            binding.tvWifiHint.text = "DLNA 设备名：${getDlnaFriendlyName()}"
+            binding.tvStandbyStatus.text = when {
+                dlnaHttpServer.listening -> "在手机视频里点「TV」，选择上面的名字"
+                dlnaHttpServer.failed -> "视频投屏端口被占用，请退出其他版本的喵喵投屏后重新打开"
+                else -> "正在启动视频投屏服务…"
+            }
+            binding.tvWifiHint.text = if (dlnaHttpServer.listening) "● 局域网已就绪" else "等待视频投屏服务"
         } else {
             binding.tvCastCode.text = "----"
             binding.tvIpAddress.text = "未连接网络"
@@ -275,6 +312,7 @@ class ReceiverActivity : AppCompatActivity() {
     }
 
     private fun renderCombinedState(mirror: ReceiverUiState, dlna: DlnaPlaybackState) {
+        if (mirror.streaming || !dlna.active) timeline.cancel()
         when {
             mirror.streaming -> {
                 binding.standbyContainer.visibility = View.GONE
@@ -315,25 +353,31 @@ class ReceiverActivity : AppCompatActivity() {
                 enterImmersiveMode()
 
                 binding.tvDlnaTitle.text = dlna.title.ifBlank { "在线投屏视频" }
-                val posStr = SoapXmlUtil.formatDurationMs(dlna.positionMs)
-                val durStr = SoapXmlUtil.formatDurationMs(dlna.durationMs)
-                binding.tvDlnaTime.text = "$posStr / $durStr"
-                val progress = if (dlna.durationMs > 0L) {
-                    ((dlna.positionMs * 1000L) / dlna.durationMs).toInt().coerceIn(0, 1000)
-                } else {
-                    0
-                }
-                binding.pbDlnaProgress.progress = progress
+                timeline.render(dlna)
 
+                binding.btnDlnaSpeed.text = "倍速 ${dlna.rate.label}"
+                val actual = dlna.videoHeight.takeIf { it > 0 }?.let { "${it}P" }.orEmpty()
+                binding.btnDlnaQuality.text = when {
+                    dlna.availableHeights.size < 2 -> "手机选画质 $actual".trim()
+                    dlna.selectedHeight == null -> "自动 $actual".trim()
+                    else -> "画质 ${dlna.selectedHeight}P"
+                }
                 val isPaused = dlna.transportState == "PAUSED_PLAYBACK"
-                binding.btnDlnaPlayPause.text = if (isPaused) "继续播放" else "暂停"
+                binding.btnDlnaPlayPause.text = when {
+                    dlna.errorMessage != null -> "重试"
+                    dlna.transportState == "STOPPED" -> "重播"
+                    isPaused -> "继续播放"
+                    else -> "暂停"
+                }
                 binding.tvDlnaStateBadge.text = when {
                     dlna.errorMessage != null -> "播放出错"
                     dlna.buffering -> "缓冲中..."
-                    isPaused -> "已暂停 · 遥控器确认键继续"
-                    else -> "DLNA 后台播放 · 手机可退出/锁屏"
+                    isPaused -> "已暂停 · ${dlna.rate.label}"
+                    dlna.transportState == "STOPPED" -> "已播完"
+                    else -> "↑ 加速   ↓ 减速 · ${dlna.rate.label}"
                 }
 
+                binding.dlnaSpinner.visibility = if (dlna.errorMessage == null) View.VISIBLE else View.GONE
                 if (dlna.buffering || dlna.errorMessage != null) {
                     binding.dlnaBufferingBox.visibility = View.VISIBLE
                     binding.tvDlnaBufferingText.text = dlna.errorMessage ?: "正在加载视频：${dlna.title}"
@@ -358,6 +402,10 @@ class ReceiverActivity : AppCompatActivity() {
     }
 
     private fun toggleActiveHud() {
+        if (timeline.active) {
+            timeline.cancel()
+            return
+        }
         when {
             receiverServer.isBusy -> {
                 if (binding.streamingHud.visibility == View.VISIBLE) {
@@ -388,7 +436,24 @@ class ReceiverActivity : AppCompatActivity() {
 
     private fun scheduleHudAutoHide() {
         uiHandler.removeCallbacks(hideHudRunnable)
-        uiHandler.postDelayed(hideHudRunnable, 6000L)
+        if (!timeline.active) uiHandler.postDelayed(hideHudRunnable, 6000L)
+    }
+
+    // Intercept before a focused HUD button consumes D-pad navigation.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::dlnaPlayer.isInitialized && dlnaPlayer.isActive) {
+            if (timeline.handleKey(event)) return true
+            val key = event.keyCode
+            if (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    dlnaPlayer.adjustRate(if (key == KeyEvent.KEYCODE_DPAD_UP) 1 else -1)
+                    showDlnaHudAndFocus()
+                }
+                return true
+            }
+            if (binding.dlnaHud.isShown && event.action == KeyEvent.ACTION_DOWN) scheduleHudAutoHide()
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -429,26 +494,6 @@ class ReceiverActivity : AppCompatActivity() {
                 showDlnaHudAndFocus()
                 true
             }
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (!hudVisible) {
-                    dlnaPlayer.seekBy(-15_000L)
-                    showDlnaHudAndFocus()
-                    true
-                } else {
-                    scheduleHudAutoHide()
-                    super.onKeyDown(keyCode, event)
-                }
-            }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (!hudVisible) {
-                    dlnaPlayer.seekBy(15_000L)
-                    showDlnaHudAndFocus()
-                    true
-                } else {
-                    scheduleHudAutoHide()
-                    super.onKeyDown(keyCode, event)
-                }
-            }
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER -> {
                 if (!hudVisible) {
@@ -460,8 +505,6 @@ class ReceiverActivity : AppCompatActivity() {
                     super.onKeyDown(keyCode, event)
                 }
             }
-            KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_MENU,
             KeyEvent.KEYCODE_INFO -> {
                 if (!hudVisible) {
@@ -484,7 +527,7 @@ class ReceiverActivity : AppCompatActivity() {
                         Toast.makeText(this, "已退出视频播放", Toast.LENGTH_SHORT).show()
                     } else {
                         lastBackPressMs = now
-                        Toast.makeText(this, "再按一次返回键退出播放（确认键暂停/快进）", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "再按一次返回键退出播放", Toast.LENGTH_SHORT).show()
                     }
                     true
                 }
@@ -546,6 +589,7 @@ class ReceiverActivity : AppCompatActivity() {
                 val newName = input.text.toString().trim()
                 if (newName.isNotEmpty()) {
                     prefs.setDeviceName(newName)
+                    dlnaSsdpServer.refresh()
                     refreshStandbyInfo()
                 }
             }
@@ -569,7 +613,8 @@ class ReceiverActivity : AppCompatActivity() {
             
             遥控器快捷操作：
             • 腾讯视频/爱奇艺/B站 投屏后，手机可直接退出或锁屏。
-            • 播放中按「左右键」快退/快进 15 秒，「确认键」暂停/继续，连按两次「返回键」退出。
+            • 左右键选时间，长按加速，确认跳转，返回取消。上下键调倍速。
+            • 菜单键打开播放栏，可快退或快进 15 秒。确认键暂停或继续。
         """.trimIndent()
 
         AlertDialog.Builder(this)
@@ -579,14 +624,9 @@ class ReceiverActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun getReceiverName(): String {
-        return prefs.getDeviceName(DeviceRoleDetector.defaultFriendlyName(DeviceRole.RECEIVER))
-    }
+    private fun getReceiverName(): String = prefs.getDeviceName(getString(R.string.app_name))
 
-    private fun getDlnaFriendlyName(): String {
-        val base = getReceiverName()
-        return if (base.startsWith("清屏投屏")) base else "清屏投屏·$base"
-    }
+    private fun getDlnaFriendlyName(): String = getReceiverName()
 
     private fun enterImmersiveMode() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -632,7 +672,18 @@ class ReceiverActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        dlnaSsdpServer.refresh()
+    }
+
+    override fun onPause() {
+        timeline.cancel()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        timeline.cancel()
         uiHandler.removeCallbacks(hideHudRunnable)
         discoveryManager.release()
         dlnaSsdpServer.stop()
