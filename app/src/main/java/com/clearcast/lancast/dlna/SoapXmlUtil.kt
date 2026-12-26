@@ -7,6 +7,15 @@ import java.util.Locale
  * and HH:MM:SS duration formatting.
  */
 object SoapXmlUtil {
+    private val bodyAction = Regex("""<(?:[\w.-]+:)?Body\b[^>]*>\s*<(?:[\w.-]+:)?([A-Za-z_]\w*)\b""", RegexOption.IGNORE_CASE)
+    private val actionToken = Regex("[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+    fun action(header: String?, body: String): String {
+        val token = header.orEmpty().substringAfterLast('#').trim { it.isWhitespace() || it == '"' || it.code == 39 }
+        if (actionToken.matches(token)) return token
+        return bodyAction.find(body)?.groupValues?.get(1)?.takeIf { actionToken.matches(it) }.orEmpty()
+    }
+
     fun escapeXml(input: String): String {
         val sb = StringBuilder(input.length + 16)
         for (ch in input) {
@@ -25,7 +34,7 @@ object SoapXmlUtil {
     fun unescapeXml(input: String): String {
         var text = input.trim()
         if (text.startsWith("<![CDATA[") && text.endsWith("]]>")) {
-            text = text.substring(9, text.length - 3)
+            return text.substring(9, text.length - 3)
         }
         if (!text.contains('&')) return text
         val sb = StringBuilder(text.length)

@@ -7,9 +7,15 @@ import android.os.Looper
 import android.util.Log
 import android.view.SurfaceView
 import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -21,6 +27,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class DlnaPlaybackState(
     val active: Boolean = false,
+    val item: Long = 0,
+    val canSeek: Boolean = false,
     val title: String = "",
     val uri: String = "",
     val metadata: String = "",
@@ -28,6 +36,9 @@ data class DlnaPlaybackState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val buffering: Boolean = false,
+    val rate: PlaybackRate = PlaybackRate.NORMAL,
+    val availableHeights: List<Int> = emptyList(),
+    val selectedHeight: Int? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val errorMessage: String? = null
@@ -49,6 +60,10 @@ class DlnaVideoPlayer(
 
     private var player: ExoPlayer? = null
     private var attachedSurfaceView: SurfaceView? = null
+    private var rate = PlaybackRate.NORMAL
+    private var tryingHls = false
+    private var lastSourceErrorMs = -5000L
+    private var itemNumber = 0L
     private var nextUri: String? = null
     private var nextMeta: String = ""
 
@@ -63,7 +78,8 @@ class DlnaVideoPlayer(
             if (p != null && _state.value.active) {
                 val pos = p.currentPosition.coerceAtLeast(0L)
                 val dur = p.duration.takeIf { it > 0L } ?: _state.value.durationMs
-                _state.value = _state.value.copy(positionMs = pos, durationMs = dur)
+                _state.value = _state.value.copy(positionMs = pos, durationMs = dur,
+                    canSeek = p.isCurrentMediaItemSeekable && dur > 0L)
                 mainHandler.postDelayed(this, 500L)
             }
         }
@@ -87,9 +103,13 @@ class DlnaVideoPlayer(
             val p = ensurePlayerOnMain()
             nextUri = null
             nextMeta = ""
+            tryingHls = DlnaMedia.isHls(uri, metadata)
+            Log.i(TAG, "Preparing media, HLS hint=$tryingHls")
 
             _state.value = DlnaPlaybackState(
                 active = true,
+                item = ++itemNumber,
+                rate = rate,
                 title = parsedTitle,
                 uri = uri,
                 metadata = metadata,
@@ -98,10 +118,54 @@ class DlnaVideoPlayer(
             )
 
             p.setVideoSurfaceView(attachedSurfaceView)
-            p.setMediaItem(MediaItem.fromUri(uri))
+            // Selection overrides belong to just this media item, never the next phone.
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+            p.setMediaItem(mediaItem(uri, tryingHls))
+            p.setPlaybackSpeed(rate.factor)
             p.playWhenReady = autoPlay
             p.prepare()
             restartTicker()
+        }
+    }
+
+    private fun videoTracks(tracks: Tracks): Map<Int, TrackSelectionOverride> {
+        val choices = sortedMapOf<Int, TrackSelectionOverride>()
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until group.length) {
+                val format = group.getTrackFormat(i)
+                if (!group.isTrackSupported(i) || format.height <= 0 ||
+                    (format.roleFlags and C.ROLE_FLAG_TRICK_PLAY) != 0) continue
+                choices[format.height] = TrackSelectionOverride(group.mediaTrackGroup, i)
+            }
+        }
+        return choices
+    }
+
+    // Only expose resolutions supplied by the sender and supported by this decoder.
+    fun cycleQuality(): Boolean {
+        val p = player ?: return false
+        val choices = videoTracks(p.currentTracks)
+        if (choices.size < 2 || !isActive) return false
+        val heights = choices.keys.toList()
+        val next = heights.getOrNull(heights.indexOf(_state.value.selectedHeight) + 1)
+        val params = p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        if (next != null) params.setOverrideForType(choices.getValue(next))
+        p.trackSelectionParameters = params.build()
+        _state.value = _state.value.copy(selectedHeight = next)
+        Log.i(TAG, "Selected height=${next ?: "auto"}")
+        return true
+    }
+
+    fun showSourceError(missing: Boolean) {
+        mainHandler.post {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastSourceErrorMs < 5000L || isActive || (context as? android.app.Activity)?.isDestroyed == true) return@post
+            lastSourceErrorMs = now
+            val message = if (missing) "手机没发来视频地址。请彻底退出手机上的视频应用，重新打开后再投屏"
+                else "此地址无法直接播放，请在手机上换个清晰度后重试"
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -112,9 +176,30 @@ class DlnaVideoPlayer(
         }
     }
 
-    fun play() {
+    private fun mediaItem(uri: String, hls: Boolean): MediaItem =
+        MediaItem.Builder().setUri(uri).apply {
+            if (hls) setMimeType(MimeTypes.APPLICATION_M3U8)
+        }.build()
+
+    // Keep the viewer's TV selection through pause/resume, seeks and queued episodes.
+    fun adjustRate(delta: Int? = null) {
+        mainHandler.post {
+            if (!isActive) return@post
+            applyRate(if (delta == null) rate.next() else rate.step(delta))
+        }
+    }
+
+    private fun applyRate(value: PlaybackRate) {
+        rate = value
+        player?.setPlaybackSpeed(value.factor)
+        _state.value = _state.value.copy(rate = rate)
+        Log.i(TAG, "Playback speed=${value.label}")
+    }
+
+    fun play(requested: PlaybackRate? = null) {
         mainHandler.post {
             val p = player ?: return@post
+            if (requested != null) applyRate(requested)
             if (!_state.value.active && _state.value.uri.isNotBlank()) {
                 setUriAndPrepare(_state.value.uri, _state.value.metadata, autoPlay = true)
                 return@post
@@ -137,20 +222,33 @@ class DlnaVideoPlayer(
         }
     }
 
-    fun togglePlayPause(): Boolean {
-        var nowPlaying = false
+    fun togglePlayPause() {
         mainHandler.post {
             val p = player ?: return@post
-            if (p.isPlaying || p.playWhenReady) {
+            if (p.playbackState == Player.STATE_IDLE && _state.value.errorMessage != null) {
+                p.prepare()
+                p.play()
+            } else if (p.playbackState == Player.STATE_ENDED) {
+                p.seekTo(0)
+                p.play()
+            } else if (p.playWhenReady) {
                 p.pause()
-                nowPlaying = false
             } else {
                 p.play()
-                nowPlaying = true
             }
             updateTransportStateOnMain()
         }
-        return nowPlaying
+    }
+
+    internal fun commitPreview(preview: SeekPreview) {
+        mainHandler.post {
+            val p = player ?: return@post
+            val current = _state.value
+            if (!preview.validFor(current) || !p.isCurrentMediaItemSeekable) return@post
+            val target = preview.positionMs.coerceIn(0L, current.durationMs)
+            p.seekTo(target)
+            _state.value = _state.value.copy(positionMs = target)
+        }
     }
 
     fun seekTo(positionMs: Long) {
@@ -177,6 +275,7 @@ class DlnaVideoPlayer(
             mainHandler.removeCallbacks(positionTicker)
             nextUri = null
             nextMeta = ""
+            rate = PlaybackRate.NORMAL
             player?.let { p ->
                 p.stop()
                 p.clearMediaItems()
@@ -259,23 +358,58 @@ class DlnaVideoPlayer(
                         updateTransportStateOnMain()
                     }
 
+                    override fun onTracksChanged(tracks: Tracks) {
+                        val heights = videoTracks(tracks).keys.toList()
+                        _state.value = _state.value.copy(
+                            availableHeights = heights,
+                            selectedHeight = _state.value.selectedHeight?.takeIf { it in heights }
+                        )
+                        if (heights.isNotEmpty()) Log.i(TAG, "Available video heights=$heights")
+                    }
+
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
                         if (videoSize.width > 0 && videoSize.height > 0) {
                             _state.value = _state.value.copy(
                                 videoWidth = videoSize.width,
                                 videoHeight = videoSize.height
                             )
+                            Log.i(TAG, "Rendering ${videoSize.width}x${videoSize.height}")
                             onVideoAspectChanged(videoSize.width, videoSize.height)
                         }
                     }
 
+                    override fun onRenderedFirstFrame() {
+                        Log.i(TAG, "First video frame rendered")
+                    }
+
                     override fun onPlayerError(error: PlaybackException) {
-                        Log.e(TAG, "DLNA ExoPlayer error: ${error.errorCodeName} - ${error.message}")
-                        _state.value = _state.value.copy(
-                            buffering = false,
-                            transportState = "STOPPED",
-                            errorMessage = "视频加载失败（${error.errorCodeName}），请在手机端重新点击投屏"
-                        )
+                        val cur = _state.value
+                        if (!cur.active) return
+                        val causes = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
+                        val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                            .firstOrNull()?.responseCode
+                        // A redirect or extensionless URL can deliver an HLS playlist even when
+                        // the controller advertises video/mp4. Only retry a format mismatch.
+                        if (!tryingHls && causes.any { it is UnrecognizedInputFormatException }) {
+                            tryingHls = true
+                            Log.i(TAG, "Unrecognized container, trying HLS once")
+                            mainHandler.post {
+                                if (player === exo && isActive && _state.value.uri == cur.uri && tryingHls) {
+                                    exo.setMediaItem(mediaItem(cur.uri, true), cur.positionMs)
+                                    exo.prepare()
+                                }
+                            }
+                            return
+                        }
+                        Log.w(TAG, "Playback failed ${error.errorCodeName} http=$status")
+                        val reason = when {
+                            status == 401 || status == 403 -> "视频源拒绝访问（HTTP $status），请在手机重新投屏"
+                            status != null -> "视频源返回 HTTP $status，请重新投屏"
+                            error.errorCode in 6000..6999 -> "该视频有版权保护，请使用视频平台支持的播放设备"
+                            error.errorCode in 3000..4999 -> "电视无法播放此格式，请在手机切换清晰度"
+                            else -> "加载失败（${error.errorCode}），按确认键重试"
+                        }
+                        _state.value = cur.copy(buffering = false, transportState = "STOPPED", errorMessage = reason)
                     }
                 })
                 player = exo
@@ -292,12 +426,14 @@ class DlnaVideoPlayer(
             Player.STATE_ENDED, Player.STATE_IDLE -> "STOPPED"
             else -> _state.value.transportState
         }
+        if (ts != _state.value.transportState) Log.i(TAG, "Transport state=$ts")
         val dur = p.duration.takeIf { it > 0L } ?: _state.value.durationMs
         val pos = p.currentPosition.coerceAtLeast(0L)
         _state.value = _state.value.copy(
             transportState = ts,
             buffering = (p.playbackState == Player.STATE_BUFFERING),
             durationMs = dur,
+            canSeek = p.isCurrentMediaItemSeekable && dur > 0L,
             positionMs = pos,
             errorMessage = if (p.playbackState == Player.STATE_READY) null else _state.value.errorMessage
         )

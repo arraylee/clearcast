@@ -303,7 +303,7 @@ class SenderActivity : AppCompatActivity() {
             .setTitle("开启后台防断连（推荐）")
             .setMessage(
                 "小米平板切换去「学而思网校」上网课时，系统省电策略可能会限制后台投屏。\n\n" +
-                    "点击下方按钮允许「清屏投屏」后台无限制运行，可保证整节网课稳定不断连。"
+                    "点击下方按钮允许「喵喵投屏」后台无限制运行，可保证整节网课稳定不断连。"
             )
             .setPositiveButton("去允许") { _, _ ->
                 val granted = runCatching {
@@ -379,7 +379,7 @@ class SenderActivity : AppCompatActivity() {
         container.removeAllViews()
 
         if (list.isEmpty()) {
-            binding.tvScanHint.text = "正在搜索同一 Wi-Fi 下的极米投影仪…（请先在极米打开「清屏投屏」）"
+            binding.tvScanHint.text = "正在搜索同一 Wi-Fi 下的极米投影仪…（请先在极米打开「喵喵投屏」）"
             return
         }
 
